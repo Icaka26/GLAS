@@ -1,0 +1,60 @@
+{
+  "expo": {
+    "name": "ГЛАС",
+    "slug": "glas",
+    "scheme": "glas",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "bundleIdentifier": "bg.glas.mobile",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Камерата се използва за снимка на инфраструктурен проблем.",
+        "NSLocationWhenInUseUsageDescription": "Местоположението се добавя към сигнала, за да стигне до правилната институция.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "bg.glas.mobile",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Разрешете достъп до камерата за снимане на проблем."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Местоположението се добавя към сигнала."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Изберете снимка на инфраструктурния проблем."
+        }
+      ],
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#090B0F"
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "c212dbc9-fc25-44f8-9cbb-8fa647a52752"
+      }
+    }
+  }
+}
