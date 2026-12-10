@@ -1,4 +1,5 @@
-# ГЛАС (Градският глас за активни сигнали)
+# ГЛАС (Градският глас за активни сигнали)-DEMO
+
 
 ГЛАС is a distributed civic-infrastructure reporting prototype for Android and iOS. It is intentionally limited to **non-emergency** utility and municipal issues. It is not an emergency service.
 
