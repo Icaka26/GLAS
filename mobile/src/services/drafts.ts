@@ -1,32 +1,24 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { LocalDraft } from "../types";
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Draft } from '../types';
 
-const KEY = "glas:offline-drafts";
-const LEGACY_KEY = "signalbg:offline-drafts";
+const KEY = 'signalbg.offline-drafts.v1';
 
-async function readStored(): Promise<string | null> {
-  const value = await AsyncStorage.getItem(KEY);
-  if (value !== null) return value;
-
-  const legacy = await AsyncStorage.getItem(LEGACY_KEY);
-  if (legacy !== null) {
-    await AsyncStorage.setItem(KEY, legacy);
-    await AsyncStorage.removeItem(LEGACY_KEY);
-  }
-  return legacy;
-}
-
-export async function getDrafts(): Promise<LocalDraft[]> {
-  const value = await readStored();
-  return value ? (JSON.parse(value) as LocalDraft[]) : [];
-}
-
-export async function saveDraft(draft: LocalDraft): Promise<void> {
+export async function saveDraft(draft: Draft): Promise<void> {
   const drafts = await getDrafts();
   await AsyncStorage.setItem(KEY, JSON.stringify([draft, ...drafts.filter((item) => item.id !== draft.id)]));
 }
 
+export async function getDrafts(): Promise<Draft[]> {
+  const value = await AsyncStorage.getItem(KEY);
+  if (!value) return [];
+  try {
+    return JSON.parse(value) as Draft[];
+  } catch (error) {
+    throw new Error(`Could not read offline report drafts: ${String(error)}`);
+  }
+}
+
 export async function removeDraft(id: string): Promise<void> {
   const drafts = await getDrafts();
-  await AsyncStorage.setItem(KEY, JSON.stringify(drafts.filter((item) => item.id !== id)));
+  await AsyncStorage.setItem(KEY, JSON.stringify(drafts.filter((draft) => draft.id !== id)));
 }

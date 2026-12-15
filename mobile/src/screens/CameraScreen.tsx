@@ -1,486 +1,263 @@
-import { useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  Linking,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
-import { Ionicons } from "@expo/vector-icons";
-import { Asset } from "expo-asset";
-import { CameraView, useCameraPermissions } from "expo-camera";
-import * as ImagePicker from "expo-image-picker";
-import * as Location from "expo-location";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { saveDraft } from "../services/drafts";
-import { colors, radii, styles } from "../theme";
-import type { LocalDraft, Location as Coordinates } from "../types";
-import { Card, ScreenIntro, SectionHeading } from "../components/ui";
+import React, { useRef, useState } from 'react';
+import { Alert, Linking, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import { StatusBar } from 'expo-status-bar';
+import * as Location from 'expo-location';
+import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { analyzeReport } from '../services/api';
+import { saveDraft } from '../services/drafts';
+import { RootStackParamList } from '../../App';
 
-type Props = {
-  onReview: (draft: LocalDraft) => void;
-  onOpenLegal: () => void;
-};
+type Props = NativeStackScreenProps<RootStackParamList, 'Camera'>;
 
-const SAMPLE_PHOTO = require("../../assets/sample-pothole.jpg") as number;
-const SAMPLE_SOURCE_URL =
-  "https://commons.wikimedia.org/wiki/File:A_pothole_in_Dilova_Street_in_Kyiv.jpg";
-
-async function currentLocation(): Promise<Coordinates> {
-  const permission = await Location.requestForegroundPermissionsAsync();
-  if (!permission.granted) {
-    throw new Error("Разрешете достъп до местоположението, за да добавим адрес към сигнала.");
-  }
-  const servicesEnabled = await Location.hasServicesEnabledAsync();
-  if (!servicesEnabled) {
-    throw new Error("Включете GPS или услугите за местоположение на телефона.");
-  }
-
-  try {
-    const position = await Location.getCurrentPositionAsync({
-      accuracy: Location.Accuracy.High,
-      mayShowUserSettingsDialog: true,
-    });
-    return {
-      latitude: position.coords.latitude,
-      longitude: position.coords.longitude,
-      ...(position.coords.accuracy === null ? {} : { accuracyMeters: position.coords.accuracy }),
-    };
-  } catch {
-    const cached = await Location.getLastKnownPositionAsync({
-      maxAge: 10 * 60 * 1000,
-      requiredAccuracy: 1000,
-    });
-    if (!cached) {
-      throw new Error("Не успяхме да определим GPS местоположението. Излезте навън и опитайте отново.");
-    }
-    return {
-      latitude: cached.coords.latitude,
-      longitude: cached.coords.longitude,
-      ...(cached.coords.accuracy === null ? {} : { accuracyMeters: cached.coords.accuracy }),
-    };
-  }
-}
-
-const steps = [
-  { icon: "camera-outline" as const, label: "Снимка" },
-  { icon: "scan-outline" as const, label: "AI проверка" },
-  { icon: "paper-plane-outline" as const, label: "До институция" },
-];
-
-export function CameraScreen({ onReview, onOpenLegal }: Props) {
+export default function CameraScreen({ navigation }: Props) {
   const camera = useRef<CameraView>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [busy, setBusy] = useState(false);
-  const hasCamera = permission?.granted === true;
+  const [language, setLanguage] = useState<'bg' | 'en'>('bg');
+  const [cameraActive, setCameraActive] = useState(false);
 
-  async function keepPhoto(uri: string, testOnly = false) {
-    setBusy(true);
+  async function startCamera() {
     try {
-      const location = await currentLocation();
-      const draft: LocalDraft = {
-        id: `${Date.now()}`,
-        photoUri: uri,
-        location,
-        createdAt: new Date().toISOString(),
-        locationSource: "device_gps",
-        ...(testOnly ? { isTest: true } : {}),
-      };
-      await saveDraft(draft);
-      onReview(draft);
+      const result = permission?.granted ? permission : await requestPermission();
+      if (!result.granted) {
+        Alert.alert('Необходима е камера', 'Разрешете достъп до камерата, за да снимате проблема.');
+        return;
+      }
+      setCameraActive(true);
     } catch (error) {
-      Alert.alert("Неуспешно заснемане", error instanceof Error ? error.message : "Възникна грешка.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function useSamplePhoto() {
-    setBusy(true);
-    try {
-      const location = await currentLocation();
-      const asset = Asset.fromModule(SAMPLE_PHOTO);
-      await asset.downloadAsync();
-      const draft: LocalDraft = {
-        id: `sample-${Date.now()}`,
-        photoUri: asset.localUri ?? asset.uri,
-        location,
-        createdAt: new Date().toISOString(),
-        isSample: true,
-        isTest: true,
-        locationSource: "device_gps",
-      };
-      await saveDraft(draft);
-      onReview(draft);
-    } catch (error) {
-      Alert.alert("Неуспешно зареждане", error instanceof Error ? error.message : "Възникна грешка.");
-    } finally {
-      setBusy(false);
+      Alert.alert('Камерата не е достъпна', error instanceof Error ? error.message : 'Опитайте отново.');
     }
   }
 
   async function capture() {
+    if (!camera.current || busy) return;
+    setBusy(true);
     try {
-      if (!hasCamera) {
-        const result = await requestPermission();
-        if (!result.granted) {
-          throw new Error("Разрешете достъп до камерата, за да снимате проблем.");
-        }
+      const locationPermission = await Location.requestForegroundPermissionsAsync();
+      if (locationPermission.status !== 'granted') throw new Error('Разрешете достъп до локацията, за да посочим точното място.');
+      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      const picture = await camera.current.takePictureAsync({ quality: 0.8 });
+      if (!picture?.uri) throw new Error('Камерата не върна снимка.');
+      const coordinates = { latitude: position.coords.latitude, longitude: position.coords.longitude };
+      try {
+        const analysis = await analyzeReport(picture.uri, coordinates.latitude, coordinates.longitude, language);
+        navigation.navigate('Review', { photoUri: picture.uri, ...coordinates, analysis, language });
+      } catch (error) {
+        const draftId = `${Date.now()}`;
+        await saveDraft({
+          id: draftId,
+          photoUri: picture.uri,
+          ...coordinates,
+          createdAt: new Date().toISOString(),
+          status: 'pending',
+        });
+        navigation.navigate('Review', {
+          photoUri: picture.uri, ...coordinates, language, draftId,
+          analysis: undefined, offlineError: error instanceof Error ? error.message : 'Връзката с услугата не е налична.',
+        });
       }
-      if (!camera.current) {
-        throw new Error("Камерата не е готова. Изчакайте малко и опитайте отново.");
-      }
-      const photo = await camera.current.takePictureAsync({ quality: 0.72, exif: false });
-      if (!photo?.uri) {
-        throw new Error("Снимката не беше заснета. Опитайте отново.");
-      }
-      await keepPhoto(photo.uri);
     } catch (error) {
-      Alert.alert("Неуспешно заснемане", error instanceof Error ? error.message : "Възникна грешка.");
+      Alert.alert('Неуспешно заснемане', error instanceof Error ? error.message : 'Възникна неочаквана грешка.');
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function choosePhoto(testOnly = false) {
-    try {
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images"],
-        allowsEditing: false,
-        quality: 0.72,
-      });
-      if (!result.canceled && result.assets[0]?.uri) {
-        await keepPhoto(result.assets[0].uri, testOnly);
-      }
-    } catch (error) {
-      Alert.alert("Неуспешно избиране", error instanceof Error ? error.message : "Възникна грешка.");
-    }
+  if (!cameraActive) {
+    return (
+      <SafeAreaView style={styles.home}>
+        <StatusBar style="dark" />
+        <ScrollView contentContainerStyle={styles.homeContent} showsVerticalScrollIndicator={false}>
+          <View style={styles.header}>
+            <View style={styles.brand}>
+              <View style={styles.brandMark}><Text style={styles.brandMarkText}>G</Text></View>
+              <View>
+                <Text style={styles.brandName}>GLAS</Text>
+                <Text style={styles.brandCaption}>ЗА ПО-ДОБЪР ГРАД</Text>
+              </View>
+            </View>
+            <Pressable style={styles.language} onPress={() => setLanguage(language === 'bg' ? 'en' : 'bg')}>
+              <Text style={styles.languageText}>{language === 'bg' ? 'BG  /  EN' : 'EN  /  BG'}</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.actions}>
+            <Pressable style={styles.historyButton} onPress={() => navigation.navigate('History')}>
+              <Text style={styles.historyText}>Моите сигнали</Text>
+            </Pressable>
+            <Pressable style={styles.loginButton} onPress={() => navigation.navigate('Auth')}>
+              <Text style={styles.loginText}>Вход</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.hero}>
+            <View style={styles.heroOrbit} />
+            <View style={styles.heroLabel}><Text style={styles.heroLabelText}>ГРАЖДАНСКИ СИГНАЛИ</Text></View>
+            <Text style={styles.heroTitle}>Забеляза проблем?{'\n'}Нека го поправим.</Text>
+            <Text style={styles.heroCopy}>Снимай го. Ще помогнем сигналът да стигне до правилното място.</Text>
+            <Pressable style={styles.startButton} onPress={startCamera}>
+              <Text style={styles.startButtonText}>Подай сигнал</Text>
+              <Text style={styles.startButtonArrow}>→</Text>
+            </Pressable>
+            <Text style={styles.heroFootnote}>Около 2 минути · Не е нужна регистрация</Text>
+          </View>
+
+          <View style={styles.sectionHeading}>
+            <Text style={styles.sectionTitle}>Лесно е да помогнеш</Text>
+            <Text style={styles.sectionSubtitle}>От снимката до правилния адресат</Text>
+          </View>
+          <View style={styles.steps}>
+            <View style={styles.step}>
+              <View style={styles.stepNumber}><Text style={styles.stepNumberText}>01</Text></View>
+              <Text style={styles.stepTitle}>Снимай</Text>
+              <Text style={styles.stepCopy}>Покажи проблема</Text>
+            </View>
+            <View style={styles.stepDivider} />
+            <View style={styles.step}>
+              <View style={styles.stepNumber}><Text style={styles.stepNumberText}>02</Text></View>
+              <Text style={styles.stepTitle}>Провери</Text>
+              <Text style={styles.stepCopy}>Редактирай сигнала</Text>
+            </View>
+            <View style={styles.stepDivider} />
+            <View style={styles.step}>
+              <View style={styles.stepNumber}><Text style={styles.stepNumberText}>03</Text></View>
+              <Text style={styles.stepTitle}>Изпрати</Text>
+              <Text style={styles.stepCopy}>До правилната служба</Text>
+            </View>
+          </View>
+
+          <View style={styles.categories}>
+            <Text style={styles.categoriesTitle}>За какво можеш да подадеш сигнал</Text>
+            <View style={styles.chips}>
+              {['Пътища', 'Вода', 'Осветление', 'Чистота'].map((item) => (
+                <View key={item} style={styles.chip}><Text style={styles.chipText}>{item}</Text></View>
+              ))}
+            </View>
+          </View>
+
+          <Pressable style={styles.emergency} onPress={() => Linking.openURL('tel:112')}>
+            <View style={styles.emergencyMark}><Text style={styles.emergencyMarkText}>!</Text></View>
+            <View style={styles.emergencyCopy}>
+              <Text style={styles.emergencyTitle}>Спешен случай?</Text>
+              <Text style={styles.emergencyText}>Не подавай сигнал тук. Обади се на 112.</Text>
+            </View>
+            <Text style={styles.emergencyArrow}>→</Text>
+          </Pressable>
+          <Text style={styles.footer}>Снимай само от безопасно място.</Text>
+        </ScrollView>
+      </SafeAreaView>
+    );
   }
 
   return (
-    <SafeAreaView edges={["left", "right"]} style={styles.safe}>
-      <ScrollView style={styles.screen} contentContainerStyle={cameraStyles.content}>
-        <ScreenIntro
-          eyebrow="Нов сигнал · България"
-          title="Какво виждате?"
-          description="Снимайте неаварийния проблем. ГЛАС проверява изображението и предлага къде да бъде изпратено."
-        />
-
-        <View style={cameraStyles.emergency}>
-          <Ionicons accessible={false} name="warning-outline" size={18} color={colors.red} />
-          <View style={cameraStyles.emergencyCopy}>
-            <Text style={cameraStyles.emergencyTitle}>Само за неаварийни сигнали</Text>
-            <Text style={cameraStyles.emergencyText}>
-              При пожар, катастрофа с пострадали, медицинска помощ или престъпление се обадете на 112.
-            </Text>
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Обади се на 112"
-            onPress={() => Linking.openURL("tel:112")}
-            style={cameraStyles.callButton}
-          >
-            <Ionicons accessible={false} name="call" size={15} color={colors.red} />
-            <Text style={cameraStyles.callText}>112</Text>
+    <View style={styles.screen}>
+      <StatusBar style="light" />
+      <CameraView ref={camera} style={StyleSheet.absoluteFill} facing="back" />
+      <SafeAreaView style={styles.overlay}>
+        <View style={styles.top}>
+          <Pressable style={styles.smallButton} onPress={() => setCameraActive(false)}>
+            <Text style={styles.smallButtonText}>Назад</Text>
+          </Pressable>
+          <Pressable style={styles.smallButton} onPress={() => setLanguage(language === 'bg' ? 'en' : 'bg')}>
+            <Text style={styles.smallButtonText}>{language === 'bg' ? 'BG / EN' : 'EN / BG'}</Text>
           </Pressable>
         </View>
-
-        <View style={cameraStyles.viewfinder}>
-          {hasCamera ? (
-            <CameraView ref={camera} style={StyleSheet.absoluteFill} facing="back" />
-          ) : (
-            <View style={cameraStyles.placeholder}>
-              <View style={cameraStyles.focusBox}>
-                <Ionicons accessible={false} name="camera-outline" size={30} color={colors.muted} />
-              </View>
-              <Text style={cameraStyles.placeholderTitle}>Камерата чака разрешение</Text>
-              <Text style={cameraStyles.placeholderText}>
-                Може да изберете снимка и от галерията.
-              </Text>
-            </View>
-          )}
-
-          <View style={cameraStyles.bracketTopLeft} />
-          <View style={cameraStyles.bracketTopRight} />
-          <View style={cameraStyles.bracketBottomLeft} />
-          <View style={cameraStyles.bracketBottomRight} />
-
-          <View style={cameraStyles.previewTop}>
-            <View style={cameraStyles.previewBadge}>
-              <Ionicons accessible={false} name="location-outline" size={13} color={colors.ink} />
-              <Text style={cameraStyles.previewBadgeText}>GPS към снимката</Text>
-            </View>
-            <View style={cameraStyles.previewBadge}>
-              <View style={cameraStyles.liveDot} />
-              <Text style={cameraStyles.previewBadgeText}>{hasCamera ? "Камера" : "Галерия"}</Text>
-            </View>
-          </View>
-
-          {busy ? (
-            <View style={cameraStyles.busyOverlay}>
-              <ActivityIndicator size="large" color={colors.accent} />
-              <Text style={cameraStyles.busyText}>Подготвяме снимката</Text>
-            </View>
-          ) : null}
+        <View style={styles.cameraFrame}>
+          <View style={styles.frameCornerTopLeft} />
+          <View style={styles.frameCornerTopRight} />
+          <View style={styles.frameCornerBottomLeft} />
+          <View style={styles.frameCornerBottomRight} />
+          <Text style={styles.frameHint}>Постави проблема в рамката</Text>
         </View>
-
-        <View style={cameraStyles.actions}>
-          <Pressable
-            accessibilityRole="button"
-            disabled={busy}
-            onPress={() => void (hasCamera ? capture() : requestPermission())}
-            style={({ pressed }) => [
-              styles.button,
-              cameraStyles.primaryAction,
-              busy && cameraStyles.disabled,
-              pressed && !busy && cameraStyles.pressed,
-            ]}
-          >
-            <Ionicons accessible={false} name={hasCamera ? "camera" : "lock-open-outline"} size={19} color={colors.onAccent} />
-            <Text style={styles.buttonText}>{hasCamera ? "Направи снимка" : "Разреши камерата"}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            disabled={busy}
-            onPress={() => void choosePhoto()}
-            style={({ pressed }) => [
-              styles.button,
-              styles.secondaryButton,
-              cameraStyles.secondaryAction,
-              busy && cameraStyles.disabled,
-              pressed && !busy && cameraStyles.pressed,
-            ]}
-          >
-            <Ionicons accessible={false} name="images-outline" size={18} color={colors.ink} />
-            <Text style={[styles.buttonText, styles.secondaryButtonText]}>Избери от галерията</Text>
+        <View style={styles.bottom}>
+          <View style={styles.banner}>
+            <Text style={styles.bannerTitle}>Само за неаварийни проблеми</Text>
+            <Text style={styles.bannerText}>При пожар, пострадал човек или непосредствена опасност се отдалечи и се обади на 112.</Text>
+            <Pressable onPress={() => Linking.openURL('tel:112')}><Text style={styles.call}>Обади се на 112 →</Text></Pressable>
+          </View>
+          <View style={styles.instruction}>
+            <Text style={styles.accent}>СТЪПКА 1</Text>
+            <Text style={styles.hint}>Снимай проблема от безопасно място.</Text>
+          </View>
+          <Pressable style={[styles.capture, busy && styles.disabled]} onPress={capture} disabled={busy}>
+            <Text style={styles.captureText}>{busy ? 'Обработване…' : 'Снимай и анализирай'}</Text>
           </Pressable>
         </View>
-
-        <Card style={cameraStyles.howCard}>
-          <Text style={cameraStyles.howTitle}>Как работи</Text>
-          <View style={cameraStyles.steps}>
-            {steps.map((step, index) => (
-              <View key={step.label} style={cameraStyles.step}>
-                <View style={cameraStyles.stepIcon}>
-                  <Ionicons accessible={false} name={step.icon} size={17} color={colors.accent} />
-                </View>
-                <Text style={cameraStyles.stepLabel}>{step.label}</Text>
-                {index < steps.length - 1 ? <View style={cameraStyles.stepLine} /> : null}
-              </View>
-            ))}
-          </View>
-        </Card>
-
-        <SectionHeading
-          title="Проверка преди изпращане"
-          caption="Вижте какво открива AI и дали снимката изглежда съмнителна — без да изпращате сигнал."
-        />
-        <Card style={cameraStyles.testCard}>
-          <View style={cameraStyles.testRow}>
-            <View style={cameraStyles.testIcon}>
-              <Ionicons accessible={false} name="scan-outline" size={20} color={colors.accent} />
-            </View>
-            <View style={cameraStyles.testCopy}>
-              <Text style={cameraStyles.testTitle}>Тест на изображението</Text>
-              <Text style={cameraStyles.testText}>
-                Пробната снимка минава през същия AI анализ. Резултатът е само за преглед и никога не се изпраща.
-              </Text>
-            </View>
-          </View>
-          <View style={cameraStyles.testActions}>
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy}
-              onPress={() => void useSamplePhoto()}
-              style={({ pressed }) => [
-                cameraStyles.testButton,
-                busy && cameraStyles.disabled,
-                pressed && !busy && cameraStyles.pressed,
-              ]}
-            >
-              <Ionicons accessible={false} name="flask-outline" size={16} color={colors.onAccent} />
-              <Text style={cameraStyles.testButtonText}>{busy ? "Подготовка…" : "Пробвай с примерна снимка"}</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy}
-              onPress={() => void choosePhoto(true)}
-              style={cameraStyles.testLink}
-            >
-              <Text style={cameraStyles.testLinkText}>Избери своя снимка за тест</Text>
-              <Ionicons accessible={false} name="arrow-forward" size={14} color={colors.accent} />
-            </Pressable>
-            <Pressable onPress={() => Linking.openURL(SAMPLE_SOURCE_URL)} hitSlop={6}>
-              <Text style={cameraStyles.sourceLink}>Примерна снимка · Wikimedia Commons</Text>
-            </Pressable>
-          </View>
-        </Card>
-
-        <View style={cameraStyles.legalNote}>
-          <Ionicons accessible={false} name="shield-checkmark-outline" size={17} color={colors.muted} />
-          <Text style={cameraStyles.legalText}>
-            AI проверката не е доказателство за автентичност. Не качвайте снимки на хора, документи или регистрационни номера.
-          </Text>
-        </View>
-        <Pressable accessibilityRole="button" onPress={onOpenLegal} style={cameraStyles.legalLink}>
-          <Text style={cameraStyles.legalLinkText}>Поверителност, условия и ограничения</Text>
-          <Ionicons accessible={false} name="open-outline" size={14} color={colors.accent} />
-        </Pressable>
-      </ScrollView>
-    </SafeAreaView>
+      </SafeAreaView>
+    </View>
   );
 }
 
-const cameraStyles = StyleSheet.create({
-  content: { paddingTop: 20, paddingBottom: 32, gap: 16 },
-  emergency: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: "#432326",
-    backgroundColor: colors.redPale,
-  },
+const styles = StyleSheet.create({
+  home: { flex: 1, backgroundColor: '#ffffff' },
+  homeContent: { paddingHorizontal: 22, paddingTop: 12, paddingBottom: 30, gap: 20 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  brandMark: { width: 42, height: 42, borderRadius: 14, backgroundColor: '#216b4c', alignItems: 'center', justifyContent: 'center' },
+  brandMarkText: { color: '#ffffff', fontWeight: '900', fontSize: 24 },
+  brandName: { color: '#164a35', fontWeight: '900', fontSize: 18 },
+  brandCaption: { color: '#74877a', fontWeight: '800', fontSize: 9, letterSpacing: 1.1, marginTop: 2 },
+  language: { backgroundColor: '#fffaf0', borderColor: '#ead9a6', borderWidth: 1, borderRadius: 18, paddingVertical: 8, paddingHorizontal: 12 },
+  languageText: { color: '#80620f', fontSize: 12, fontWeight: '900' },
+  actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: -7 },
+  historyButton: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 8 },
+  historyText: { color: '#216b4c', fontWeight: '800', fontSize: 13 },
+  loginButton: { paddingVertical: 8, paddingHorizontal: 15, borderRadius: 16, backgroundColor: '#eaf3ed' },
+  loginText: { color: '#164a35', fontWeight: '800', fontSize: 13 },
+  hero: { backgroundColor: '#164a35', borderRadius: 26, padding: 22, overflow: 'hidden', gap: 12 },
+  heroOrbit: { position: 'absolute', right: -52, top: -50, width: 180, height: 180, borderRadius: 90, borderWidth: 1, borderColor: '#ffffff24' },
+  heroLabel: { alignSelf: 'flex-start', backgroundColor: '#d8bd69', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 6 },
+  heroLabelText: { color: '#164a35', fontSize: 9, fontWeight: '900', letterSpacing: 1 },
+  heroTitle: { color: '#ffffff', fontSize: 30, fontWeight: '900', lineHeight: 35, letterSpacing: -0.5, marginTop: 4 },
+  heroCopy: { color: '#d8e7dc', fontSize: 14, lineHeight: 21, maxWidth: 290 },
+  startButton: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#ffffff', borderRadius: 15, paddingVertical: 15, paddingHorizontal: 17, marginTop: 3 },
+  startButtonText: { color: '#164a35', fontWeight: '900', fontSize: 16 },
+  startButtonArrow: { color: '#9a7413', fontSize: 21, fontWeight: '900' },
+  heroFootnote: { color: '#c4d7ca', fontSize: 11, fontWeight: '600', textAlign: 'center' },
+  sectionHeading: { gap: 4, marginTop: 1 },
+  sectionTitle: { color: '#164a35', fontWeight: '900', fontSize: 19 },
+  sectionSubtitle: { color: '#728077', fontSize: 12 },
+  steps: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#f6f9f6', borderRadius: 19, padding: 14 },
+  step: { flex: 1, gap: 5 },
+  stepNumber: { width: 28, height: 28, borderRadius: 10, backgroundColor: '#e4efe7', alignItems: 'center', justifyContent: 'center' },
+  stepNumberText: { color: '#216b4c', fontSize: 10, fontWeight: '900' },
+  stepTitle: { color: '#164a35', fontWeight: '900', fontSize: 12 },
+  stepCopy: { color: '#718078', fontSize: 9, lineHeight: 12 },
+  stepDivider: { width: 1, height: 52, backgroundColor: '#dce8df', marginHorizontal: 7 },
+  categories: { gap: 10 },
+  categoriesTitle: { color: '#164a35', fontSize: 14, fontWeight: '900' },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  chip: { backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#dce8df', borderRadius: 15, paddingHorizontal: 11, paddingVertical: 7 },
+  chipText: { color: '#426653', fontSize: 11, fontWeight: '700' },
+  emergency: { flexDirection: 'row', alignItems: 'center', gap: 11, backgroundColor: '#fff7f6', borderWidth: 1, borderColor: '#f3d4d0', borderRadius: 17, padding: 13 },
+  emergencyMark: { width: 30, height: 30, borderRadius: 10, backgroundColor: '#b42318', alignItems: 'center', justifyContent: 'center' },
+  emergencyMarkText: { color: '#ffffff', fontWeight: '900', fontSize: 18 },
   emergencyCopy: { flex: 1, gap: 2 },
-  emergencyTitle: { color: colors.red, fontSize: 13, lineHeight: 18, fontWeight: "600" },
-  emergencyText: { color: colors.muted, fontSize: 12, lineHeight: 17 },
-  callButton: {
-    minHeight: 34,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 10,
-    borderRadius: 9,
-    borderWidth: 1,
-    borderColor: "#5A2B2E",
-  },
-  callText: { color: colors.red, fontSize: 13, fontWeight: "600" },
-  viewfinder: {
-    height: 310,
-    overflow: "hidden",
-    borderRadius: radii.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.raised,
-  },
-  placeholder: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-    padding: 28,
-  },
-  focusBox: {
-    width: 74,
-    height: 74,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.raisedHigh,
-    marginBottom: 4,
-  },
-  placeholderTitle: { color: colors.ink, fontSize: 15, fontWeight: "600" },
-  placeholderText: { color: colors.muted, fontSize: 13, lineHeight: 19, textAlign: "center" },
-  previewTop: {
-    position: "absolute",
-    top: 12,
-    left: 12,
-    right: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  previewBadge: {
-    minHeight: 28,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 9,
-    borderRadius: 8,
-    backgroundColor: "rgba(9, 11, 15, 0.74)",
-    borderWidth: 1,
-    borderColor: "rgba(245, 243, 237, 0.12)",
-  },
-  previewBadgeText: { color: colors.ink, fontSize: 11, fontWeight: "500" },
-  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent },
-  bracketTopLeft: { position: "absolute", top: 18, left: 18, width: 18, height: 18, borderTopWidth: 2, borderLeftWidth: 2, borderColor: colors.accent, borderTopLeftRadius: 4 },
-  bracketTopRight: { position: "absolute", top: 18, right: 18, width: 18, height: 18, borderTopWidth: 2, borderRightWidth: 2, borderColor: colors.accent, borderTopRightRadius: 4 },
-  bracketBottomLeft: { position: "absolute", bottom: 18, left: 18, width: 18, height: 18, borderBottomWidth: 2, borderLeftWidth: 2, borderColor: colors.accent, borderBottomLeftRadius: 4 },
-  bracketBottomRight: { position: "absolute", bottom: 18, right: 18, width: 18, height: 18, borderBottomWidth: 2, borderRightWidth: 2, borderColor: colors.accent, borderBottomRightRadius: 4 },
-  busyOverlay: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "rgba(9, 11, 15, 0.72)",
-  },
-  busyText: { color: colors.ink, marginTop: 10, fontSize: 13, fontWeight: "500" },
-  actions: { flexDirection: "row", gap: 10 },
-  primaryAction: { flex: 1.25, flexDirection: "row", gap: 8 },
-  secondaryAction: { flex: 1, flexDirection: "row", gap: 8 },
-  disabled: { opacity: 0.5 },
-  pressed: { opacity: 0.88, transform: [{ scale: 0.995 }] },
-  howCard: { padding: 18, gap: 14 },
-  howTitle: { color: colors.ink, fontSize: 14, fontWeight: "600" },
-  steps: { flexDirection: "row", alignItems: "flex-start" },
-  step: { flex: 1, alignItems: "center", gap: 7 },
-  stepIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 11,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.accentPale,
-    borderWidth: 1,
-    borderColor: "#443615",
-  },
-  stepLabel: { color: colors.muted, fontSize: 11, lineHeight: 15, textAlign: "center" },
-  stepLine: {
-    position: "absolute",
-    top: 17,
-    left: "66%",
-    width: "66%",
-    height: 1,
-    backgroundColor: colors.border,
-  },
-  testCard: { gap: 14, borderColor: "#3D3218" },
-  testRow: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
-  testIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 11,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.accentPale,
-  },
-  testCopy: { flex: 1, gap: 3 },
-  testTitle: { color: colors.ink, fontSize: 14, fontWeight: "600" },
-  testText: { color: colors.muted, fontSize: 12, lineHeight: 18 },
-  testActions: { gap: 10 },
-  testButton: {
-    minHeight: 42,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 7,
-    borderRadius: 11,
-    backgroundColor: colors.accent,
-  },
-  testButtonText: { color: colors.onAccent, fontSize: 13, fontWeight: "600" },
-  testLink: { minHeight: 32, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5 },
-  testLinkText: { color: colors.accent, fontSize: 13, fontWeight: "600" },
-  sourceLink: { color: colors.faint, fontSize: 11, textAlign: "center" },
-  legalNote: { flexDirection: "row", alignItems: "flex-start", gap: 8, paddingHorizontal: 2 },
-  legalText: { flex: 1, color: colors.faint, fontSize: 11, lineHeight: 16 },
-  legalLink: { minHeight: 32, flexDirection: "row", alignItems: "center", gap: 5, alignSelf: "flex-start" },
-  legalLinkText: { color: colors.accent, fontSize: 12, fontWeight: "600" },
+  emergencyTitle: { color: '#912018', fontWeight: '900', fontSize: 12 },
+  emergencyText: { color: '#75423e', fontSize: 10, lineHeight: 14 },
+  emergencyArrow: { color: '#b42318', fontWeight: '900', fontSize: 19 },
+  footer: { color: '#7b8880', textAlign: 'center', fontSize: 10, marginTop: -9 },
+  screen: { flex: 1, backgroundColor: '#020617' },
+  overlay: { flex: 1, justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 8, paddingBottom: 12 },
+  top: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
+  smallButton: { backgroundColor: '#ffffffed', borderColor: '#216b4c', borderWidth: 1, paddingVertical: 9, paddingHorizontal: 13, borderRadius: 18 },
+  smallButtonText: { color: '#164a35', fontWeight: '800' },
+  cameraFrame: { width: '76%', height: 190, alignSelf: 'center', alignItems: 'center', justifyContent: 'center' },
+  frameCornerTopLeft: { position: 'absolute', top: 0, left: 0, width: 25, height: 25, borderTopWidth: 3, borderLeftWidth: 3, borderColor: '#ffffff' },
+  frameCornerTopRight: { position: 'absolute', top: 0, right: 0, width: 25, height: 25, borderTopWidth: 3, borderRightWidth: 3, borderColor: '#ffffff' },
+  frameCornerBottomLeft: { position: 'absolute', bottom: 0, left: 0, width: 25, height: 25, borderBottomWidth: 3, borderLeftWidth: 3, borderColor: '#ffffff' },
+  frameCornerBottomRight: { position: 'absolute', bottom: 0, right: 0, width: 25, height: 25, borderBottomWidth: 3, borderRightWidth: 3, borderColor: '#ffffff' },
+  frameHint: { color: '#ffffff', fontWeight: '800', backgroundColor: '#00000066', borderRadius: 10, paddingVertical: 6, paddingHorizontal: 10 },
+  bottom: { gap: 12, padding: 16, backgroundColor: '#ffffff', borderRadius: 24, borderWidth: 1, borderColor: '#e5eee8' },
+  banner: { backgroundColor: '#b42318', borderRadius: 16, padding: 14 },
+  bannerTitle: { color: '#fff', fontSize: 16, fontWeight: '900', marginBottom: 5 },
+  bannerText: { color: '#fff', lineHeight: 18, fontSize: 13 },
+  call: { color: '#fff', fontSize: 16, fontWeight: '900', textDecorationLine: 'underline', marginTop: 8 },
+  instruction: { gap: 3 },
+  accent: { color: '#9a7413', fontSize: 11, letterSpacing: 1.2, fontWeight: '900' },
+  hint: { color: '#164a35', fontWeight: '700' },
+  capture: { backgroundColor: '#216b4c', borderRadius: 15, alignItems: 'center', paddingVertical: 17 },
+  disabled: { opacity: 0.7 },
+  captureText: { color: '#fff', fontSize: 17, fontWeight: '800' },
 });
